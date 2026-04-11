@@ -559,6 +559,48 @@ a {
   background: rgba(36, 83, 58, 0.14);
 }
 
+.admin-shell {
+  position: relative;
+}
+
+.admin-shell__return {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #fff;
+  backdrop-filter: blur(10px);
+}
+
+.admin-loader {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.admin-loader__card {
+  width: min(100%, 420px);
+  padding: 28px;
+  border-radius: var(--radius-xl);
+  background: rgba(255, 252, 247, 0.94);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.admin-loader__card h2,
+.admin-loader__card p {
+  margin-top: 0;
+}
+
 @media (max-width: 1100px) {
   .page-shell,
   .checkout-layout,
@@ -632,6 +674,11 @@ a {
   .mobile-step-nav {
     display: flex;
     overflow-x: auto;
+  }
+
+  .admin-shell__return {
+    top: 10px;
+    left: 10px;
   }
 }
 

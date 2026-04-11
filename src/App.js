@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BedDouble,
@@ -9,6 +9,7 @@ import {
   MessageCircle,
   PartyPopper,
   Phone,
+  ShieldCheck,
   Sparkles,
   UtensilsCrossed,
 } from 'lucide-react';
@@ -18,8 +19,38 @@ import ServiceSelectionStep from './components/site/ServiceSelectionStep';
 import ItemSelectionStep from './components/site/ItemSelectionStep';
 import CheckoutStep from './components/site/CheckoutStep';
 import ConfirmationStep from './components/site/ConfirmationStep';
-import { SERVICE_CATALOG, SERVICE_ICONS, STEP_SEQUENCE } from './data/serviceCatalog';
+import { SERVICE_CATALOG, SERVICE_ICONS } from './data/serviceCatalog';
 import { buildWhatsappMessage, openWhatsAppCheckout } from './lib/whatsapp';
+
+const LegacyAdminApp = React.lazy(() => import('./admin/LegacyAdminApp'));
+
+const LEGACY_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyAd03xR3fq83zAHYufbDLL_Rql4sv9Dlbg',
+  authDomain: 'source-garden-hms.firebaseapp.com',
+  projectId: 'source-garden-hms',
+  storageBucket: 'source-garden-hms.firebasestorage.app',
+  messagingSenderId: '611457193590',
+  appId: '1:611457193590:web:72dff36e998af08d8b7157',
+  measurementId: 'G-VFB98C51K6',
+};
+
+const STEP_PATHS = {
+  home: '/',
+  service: '/service',
+  item: '/item',
+  checkout: '/checkout',
+  confirmation: '/confirmation',
+};
+
+const PATH_TO_STEP = {
+  '/': 'home',
+  '/service': 'service',
+  '/item': 'item',
+  '/checkout': 'checkout',
+  '/confirmation': 'confirmation',
+};
+
+const STEP_SEQUENCE = ['home', 'service', 'item', 'checkout', 'confirmation'];
 
 const initialForm = {
   name: '',
@@ -47,63 +78,160 @@ const quickPillars = [
   },
 ];
 
-function App() {
-  const [step, setStep] = useState('home');
+if (typeof window !== 'undefined') {
+  window.__firebase_config = JSON.stringify(LEGACY_FIREBASE_CONFIG);
+  window.__app_id = 'source-garden-hotel';
+}
+
+function normalizePath(pathname) {
+  if (!pathname || pathname === '') return '/';
+  const trimmed = pathname !== '/' && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+  if (trimmed.startsWith('/admin')) return '/admin';
+  if (PATH_TO_STEP[trimmed]) return trimmed;
+  return '/';
+}
+
+function usePathNavigation() {
+  const [pathname, setPathname] = useState(() => normalizePath(window.location.pathname));
+
+  useEffect(() => {
+    const handlePopState = () => setPathname(normalizePath(window.location.pathname));
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigate = (nextPath, options = {}) => {
+    const normalized = normalizePath(nextPath);
+    if (normalized === pathname) return;
+    if (options.replace) {
+      window.history.replaceState({}, '', normalized);
+    } else {
+      window.history.pushState({}, '', normalized);
+    }
+    setPathname(normalized);
+  };
+
+  return { pathname, navigate };
+}
+
+function useLegacyAdminAssets(enabled) {
+  const [ready, setReady] = useState(!enabled);
+
+  useEffect(() => {
+    if (!enabled) {
+      setReady(true);
+      return undefined;
+    }
+
+    const existing = document.querySelector('script[data-tailwind-admin="true"]');
+    if (existing) {
+      setReady(true);
+      return undefined;
+    }
+
+    setReady(false);
+    const script = document.createElement('script');
+    script.src = 'https://cdn.tailwindcss.com/3.4.17';
+    script.async = true;
+    script.dataset.tailwindAdmin = 'true';
+    script.onload = () => setReady(true);
+    document.head.appendChild(script);
+
+    return () => {
+      script.onload = null;
+    };
+  }, [enabled]);
+
+  return ready;
+}
+
+function GuestApp({ pathname, navigate }) {
   const [selectedServiceId, setSelectedServiceId] = useState('rooms');
   const [selectedItemId, setSelectedItemId] = useState('');
   const [checkoutForm, setCheckoutForm] = useState(initialForm);
   const [lastSubmission, setLastSubmission] = useState(null);
 
+  const step = PATH_TO_STEP[pathname] ?? 'home';
   const selectedService = useMemo(
     () => SERVICE_CATALOG.find((service) => service.id === selectedServiceId) ?? SERVICE_CATALOG[0],
     [selectedServiceId],
   );
-
   const selectedItem = useMemo(
     () => selectedService.items.find((item) => item.id === selectedItemId) ?? null,
     [selectedItemId, selectedService],
   );
-
   const currentStepIndex = STEP_SEQUENCE.indexOf(step);
 
+  useEffect(() => {
+    if (step === 'item' && !selectedService) {
+      navigate(STEP_PATHS.service, { replace: true });
+      return;
+    }
+
+    if (step === 'checkout' && !selectedItem) {
+      navigate(selectedService ? STEP_PATHS.item : STEP_PATHS.service, { replace: true });
+      return;
+    }
+
+    if (step === 'confirmation' && !lastSubmission) {
+      navigate(selectedItem ? STEP_PATHS.checkout : STEP_PATHS.home, { replace: true });
+    }
+  }, [lastSubmission, navigate, selectedItem, selectedService, step]);
+
   const goToStep = (nextStep) => {
-    if (nextStep === 'item' && !selectedService) {
-      setStep('service');
+    if (nextStep === 'service') {
+      navigate(STEP_PATHS.service);
       return;
     }
 
-    if (nextStep === 'checkout' && !selectedItem) {
-      setStep('item');
+    if (nextStep === 'item') {
+      navigate(STEP_PATHS.item);
       return;
     }
 
-    if (nextStep === 'confirmation' && !lastSubmission) {
-      setStep('checkout');
+    if (nextStep === 'checkout') {
+      if (!selectedItem) {
+        navigate(STEP_PATHS.item);
+        return;
+      }
+      navigate(STEP_PATHS.checkout);
       return;
     }
 
-    setStep(nextStep);
+    if (nextStep === 'confirmation') {
+      if (!lastSubmission) {
+        navigate(selectedItem ? STEP_PATHS.checkout : STEP_PATHS.item);
+        return;
+      }
+      navigate(STEP_PATHS.confirmation);
+      return;
+    }
+
+    navigate(STEP_PATHS.home);
   };
 
   const handlePrimaryHomeAction = (serviceId) => {
     setSelectedServiceId(serviceId);
     setSelectedItemId('');
-    setStep('service');
+    setLastSubmission(null);
+    navigate(STEP_PATHS.service);
   };
 
   const handleServiceChange = (serviceId) => {
     setSelectedServiceId(serviceId);
     setSelectedItemId('');
+    setLastSubmission(null);
     setCheckoutForm((previous) => ({
       ...previous,
       guests: serviceId === 'events' ? '40' : previous.guests,
     }));
-    setStep('item');
+    navigate(STEP_PATHS.item);
   };
 
   const handleItemSelect = (itemId) => {
     setSelectedItemId(itemId);
-    setStep('checkout');
+    setLastSubmission(null);
+    navigate(STEP_PATHS.checkout);
   };
 
   const handleFieldChange = (field, value) => {
@@ -115,9 +243,8 @@ function App() {
 
   const handleSubmit = (event) => {
     event.preventDefault();
-
     if (!selectedItem) {
-      setStep('item');
+      navigate(STEP_PATHS.item);
       return;
     }
 
@@ -132,13 +259,12 @@ function App() {
       priceLabel: selectedItem.priceLabel,
     };
 
-    const message = buildWhatsappMessage(payload);
-    openWhatsAppCheckout(message);
+    openWhatsAppCheckout(buildWhatsappMessage(payload));
     setLastSubmission({
       ...payload,
       confirmationId: `SG-${Date.now().toString().slice(-6)}`,
     });
-    setStep('confirmation');
+    navigate(STEP_PATHS.confirmation);
   };
 
   const handleRestart = () => {
@@ -146,7 +272,7 @@ function App() {
     setSelectedItemId('');
     setCheckoutForm(initialForm);
     setLastSubmission(null);
-    setStep('home');
+    navigate(STEP_PATHS.home);
   };
 
   return (
@@ -187,6 +313,10 @@ function App() {
           >
             <MessageCircle size={16} />
             WhatsApp
+          </button>
+          <button type="button" className="header-link" onClick={() => navigate('/admin')}>
+            <ShieldCheck size={16} />
+            Staff Login
           </button>
         </div>
       </header>
@@ -243,9 +373,8 @@ function App() {
             <div className="step-card">
               <div className="step-intro">
                 <p>
-                  The previous live site opened as an internal hotel system. This public flow now
-                  pushes guests directly into the next conversion step with large CTAs and no login
-                  wall.
+                  Guests land on a direct booking and ordering page, while staff retain the full
+                  hotel management system under the dedicated admin route.
                 </p>
               </div>
               <div className="dual-cta-row">
@@ -332,6 +461,56 @@ function App() {
       </nav>
     </div>
   );
+}
+
+function AdminAppShell({ navigate }) {
+  const ready = useLegacyAdminAssets(true);
+
+  if (!ready) {
+    return (
+      <div className="admin-loader">
+        <div className="admin-loader__card">
+          <p className="eyebrow">Staff Access</p>
+          <h2>Loading hotel management system</h2>
+          <p>The guest site remains on `/` and the full HMS is available on `/admin`.</p>
+          <button type="button" className="secondary-cta" onClick={() => navigate('/')}>
+            Back to Guest Site
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="admin-shell">
+      <button type="button" className="admin-shell__return" onClick={() => navigate('/')}>
+        <ChevronLeft size={16} />
+        Guest Site
+      </button>
+      <Suspense
+        fallback={
+          <div className="admin-loader">
+            <div className="admin-loader__card">
+              <p className="eyebrow">Staff Access</p>
+              <h2>Loading hotel management system</h2>
+            </div>
+          </div>
+        }
+      >
+        <LegacyAdminApp />
+      </Suspense>
+    </div>
+  );
+}
+
+function App() {
+  const { pathname, navigate } = usePathNavigation();
+
+  if (pathname === '/admin') {
+    return <AdminAppShell navigate={navigate} />;
+  }
+
+  return <GuestApp pathname={pathname} navigate={navigate} />;
 }
 
 export default App;
