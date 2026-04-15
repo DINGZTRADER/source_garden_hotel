@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   LayoutGrid, Coffee, BedDouble,
-  LogOut, ChefHat, Waves, Activity,
+  LogOut,
   Trash2, ClipboardList,
   ArrowLeft, FileWarning,
   DollarSign, PieChart, TrendingDown,
@@ -9,16 +9,15 @@ import {
   Printer, Check, Calendar, PartyPopper, Plus, X, Users, MapPin,
   Package, Send, CheckCircle, XCircle, Award, Target,
   Warehouse, ArrowRightLeft, BarChart3, UserCheck, Timer, RefreshCw,
-  ShoppingCart, FileText, AlertCircle, CreditCard, Building
+  ShoppingCart, FileText, AlertCircle, CreditCard
 } from 'lucide-react';
-import { initializeApp } from 'firebase/app';
 import {
-  getAuth, onAuthStateChanged,
-  signInWithPopup, GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
   signInWithEmailAndPassword, createUserWithEmailAndPassword
 } from 'firebase/auth';
 import {
-  getFirestore, collection, doc, setDoc, deleteDoc,
+  collection, doc, setDoc, deleteDoc,
   onSnapshot, updateDoc,
   query, orderBy, increment, arrayUnion, getDoc
 } from 'firebase/firestore';
@@ -27,448 +26,26 @@ import {
 import TicketSelectionScreen from '../components/v2/TicketSelectionScreen';
 import MenuSyncControl from '../components/v2/MenuSyncControl';
 import { INITIAL_MENU } from '../data/initialMenu';
-import { v2WriteBarOrder, v2WriteRoomCharge, v2WriteRoomCheckIn, v2WriteRoomCheckout, v2WriteLaundryCharge, v2SyncOfflineTransaction, isV2FolioEnabled, setV2FolioEnabled, getLocalFolioId } from '../services/folioIntegration';
+import { v2WriteBarOrder, v2WriteRoomCharge, v2WriteRoomCheckIn, v2WriteRoomCheckout, v2WriteLaundryCharge, isV2FolioEnabled } from '../services/folioIntegration';
 import { addPaymentToFolio } from '../services/folioService';
 import { initPosTestRunner } from '../services/posRequirementsTest';
 import { initTestRunner } from '../services/folioTest';
+import { auth, db, appId, googleProvider } from '../services/firebase';
+import { Button } from '../components/ui/Button';
+import { STAFF_SEEDS, SERVICE_CENTERS, KITCHEN_STOCK_ITEMS, INITIAL_ROOMS, DEPARTMENTS } from '../data/constants';
 import FolioStatusBadge from '../components/v2/FolioStatusBadge';
 import FolioDebugView from '../components/v2/FolioDebugView';
 import FinanceDashboard from '../components/v2/FinanceDashboard';
 import StaffSelector from '../components/StaffSelector';
+import { usePersistentCart } from '../hooks/usePersistentCart';
+import { useOfflineTxQueue } from '../hooks/useOfflineTxQueue';
+import { useOfflineVoidQueue } from '../hooks/useOfflineVoidQueue';
+import { useStaffShift } from '../hooks/useStaffShift';
 import { useFolioCart } from '../hooks/useV2Folio';
-// --- Firebase Configuration ---
-const firebaseConfig = window.__firebase_config ? JSON.parse(window.__firebase_config) : {};
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const db = getFirestore(app);
-const googleProvider = new GoogleAuthProvider();
-const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'default-app-id';
 
 // Initialize V2 Folio Test Runner (call window.testV2Folio() in console to test)
 initTestRunner(db, appId);
 initPosTestRunner(db, appId);
-
-// --- STAFF DATABASE (Server-side validated via Firestore) ---
-// These are INITIAL seeds - actual auth is via Firebase Auth + Firestore user records
-// Service Centers: Main Bar, Riverside Bar, New Kitchen, Health Club, Swimming Pool Bar
-const STAFF_SEEDS = [
-  // Admin & Supervisor
-  { email: 'admin@sourcegarden.ug', name: 'Administrator', role: 'admin', department: null },
-  { email: 'supervisor@sourcegarden.ug', name: 'Supervisor', role: 'supervisor', department: null },
-  // Front Office
-  { email: 'mustafa@sourcegarden.ug', name: 'Mustafa', role: 'staff', department: 'fo' },
-  // Main Bar (1 barperson, 2 service staff)
-  { email: 'mainbar@sourcegarden.ug', name: 'Main Bar Person', role: 'barperson', department: 'bar_main', serviceCenter: 'bar_main' },
-  { email: 'mainbar.s1@sourcegarden.ug', name: 'Main Bar Service 1', role: 'service_staff', department: 'bar_main', serviceCenter: 'bar_main' },
-  { email: 'mainbar.s2@sourcegarden.ug', name: 'Main Bar Service 2', role: 'service_staff', department: 'bar_main', serviceCenter: 'bar_main' },
-  // Riverside Bar (1 barperson, 2 service staff)
-  { email: 'pauline@sourcegarden.ug', name: 'Pauline', role: 'barperson', department: 'bar_river', serviceCenter: 'bar_river' },
-  { email: 'riverside.s1@sourcegarden.ug', name: 'Riverside Service 1', role: 'service_staff', department: 'bar_river', serviceCenter: 'bar_river' },
-  { email: 'riverside.s2@sourcegarden.ug', name: 'Riverside Service 2', role: 'service_staff', department: 'bar_river', serviceCenter: 'bar_river' },
-  // New Kitchen (1 barperson, 2 service staff)
-  { email: 'kitchen@sourcegarden.ug', name: 'Kitchen Person', role: 'barperson', department: 'kitchen', serviceCenter: 'kitchen' },
-  { email: 'kitchen.s1@sourcegarden.ug', name: 'Kitchen Service 1', role: 'service_staff', department: 'kitchen', serviceCenter: 'kitchen' },
-  { email: 'kitchen.s2@sourcegarden.ug', name: 'Kitchen Service 2', role: 'service_staff', department: 'kitchen', serviceCenter: 'kitchen' },
-  // Health Club (1 barperson)
-  { email: 'healthclub@sourcegarden.ug', name: 'Health Club Person', role: 'barperson', department: 'health', serviceCenter: 'health' },
-  // Swimming Pool Bar (1 barperson)
-  { email: 'poolbar@sourcegarden.ug', name: 'Pool Bar Person', role: 'barperson', department: 'pool_bar', serviceCenter: 'pool_bar' },
-  // External Admin Users
-  { email: 'faridahkyohirwe@gmail.com', name: 'Faridah Kyohirwe', role: 'admin', department: null },
-  { email: 'wachaexperience@gmail.com', name: 'Wacha Experience', role: 'admin', department: null },
-  { email: 'kennethahimbisibwe46@gmail.com', name: 'Kenneth Ahimbisibwe', role: 'admin', department: null },
-  { email: 'ocenphillip03@gmail.com', name: 'Ocen Phillip', role: 'admin', department: null },
-];
-
-// --- SERVICE CENTERS (for stock management) ---
-const SERVICE_CENTERS = [
-  { id: 'bar_main', name: 'Main Bar', stockTypes: ['drinks'] },
-  { id: 'bar_river', name: 'Riverside Bar', stockTypes: ['drinks'] },
-  { id: 'kitchen', name: 'New Kitchen', stockTypes: ['food', 'drinks'] },
-  { id: 'health', name: 'Health Club', stockTypes: ['drinks'] },
-  { id: 'pool_bar', name: 'Swimming Pool Bar', stockTypes: ['drinks'] },
-];
-
-// Stock categories are: drinks_perishable, drinks_non_perishable, food_perishable, food_non_perishable
-
-const KITCHEN_STOCK_ITEMS = [
-  // Proteins
-  { id: 'raw_whole_fish', name: 'Whole Fish (Raw)', unit: 'pcs', category: 'Proteins' },
-  { id: 'raw_fish_fillet', name: 'Fish Fillet', unit: 'kg', category: 'Proteins' },
-  { id: 'raw_chicken_whole', name: 'Whole Chicken', unit: 'pcs', category: 'Proteins' },
-  { id: 'raw_beef', name: 'Beef (Meat)', unit: 'kg', category: 'Proteins' },
-  { id: 'raw_goat', name: 'Goat Meat', unit: 'kg', category: 'Proteins' },
-  { id: 'raw_liver', name: 'Liver', unit: 'kg', category: 'Proteins' },
-  { id: 'raw_eggs', name: 'Eggs', unit: 'tray', category: 'Proteins' },
-  { id: 'raw_sausages', name: 'Sausages', unit: 'pkt', category: 'Proteins' },
-
-  // Produce
-  { id: 'raw_potatoes', name: 'Irish Potatoes', unit: 'sack', category: 'Produce' },
-  { id: 'raw_matooke', name: 'Matooke', unit: 'bunch', category: 'Produce' },
-  { id: 'raw_rice', name: 'Rice', unit: 'kg', category: 'Produce' },
-  { id: 'raw_posho', name: 'Posho/Maize Flour', unit: 'kg', category: 'Produce' },
-  { id: 'raw_tomatoes', name: 'Tomatoes', unit: 'box', category: 'Produce' },
-  { id: 'raw_onions', name: 'Onions', unit: 'net', category: 'Produce' },
-  { id: 'raw_garlic', name: 'Garlic', unit: 'kg', category: 'Produce' },
-  { id: 'raw_ginger', name: 'Ginger', unit: 'kg', category: 'Produce' },
-  { id: 'raw_cabbage', name: 'Cabbages', unit: 'pc', category: 'Produce' },
-  { id: 'raw_green_pepper', name: 'Green Peppers', unit: 'kg', category: 'Produce' },
-  { id: 'raw_carrots', name: 'Carrots', unit: 'kg', category: 'Produce' },
-  { id: 'raw_fruits', name: 'Mixed Fruits', unit: 'kg', category: 'Produce' },
-
-  // Pantry
-  { id: 'raw_oil', name: 'Cooking Oil', unit: 'liters', category: 'Pantry' },
-  { id: 'raw_salt', name: 'Salt', unit: 'kg', category: 'Pantry' },
-  { id: 'raw_sugar', name: 'Sugar', unit: 'kg', category: 'Pantry' },
-  { id: 'raw_spaghetti', name: 'Spaghetti', unit: 'pkt', category: 'Pantry' },
-  { id: 'raw_wheat_flour', name: 'Wheat Flour', unit: 'kg', category: 'Pantry' },
-  { id: 'raw_milk', name: 'Milk', unit: 'liters', category: 'Pantry' },
-  { id: 'raw_spices', name: 'Spices (Assorted)', unit: 'tin', category: 'Pantry' },
-  { id: 'raw_bread', name: 'Bread', unit: 'loaf', category: 'Pantry' },
-];
-
-// --- REAL DATA: 79 ROOMS ---
-const INITIAL_ROOMS = [
-  // Cottages (11)
-  { id: 'cot_fam', number: 'Family', type: 'Family Cottage', price: 450000, status: 'clean' },
-  { id: 'cot_ele1', number: 'Elephant 1', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_ele2', number: 'Elephant 2', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_gir1', number: 'Giraffe 1', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_gir2', number: 'Giraffe 2', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_hor1', number: 'Horse 1', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_hor2', number: 'Horse 2', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_leo1', number: 'Leopard 1', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_leo2', number: 'Leopard 2', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_zeb1', number: 'Zebra 1', type: 'Cottage', price: 170000, status: 'clean' },
-  { id: 'cot_zeb2', number: 'Zebra 2', type: 'Cottage', price: 170000, status: 'clean' },
-  // Old Wing (2)
-  { id: 'old_04', number: 'D/RM4', type: 'Deluxe Double', price: 120000, status: 'clean' },
-  { id: 'old_05', number: 'D/RM5', type: 'Deluxe Double', price: 120000, status: 'clean' },
-  // Twins (8)
-  { id: 'twin_1', number: 'TWIN 1', type: 'Twin', price: 150000, status: 'clean' },
-  { id: 'twin_2', number: 'TWIN 2', type: 'Twin', price: 150000, status: 'clean' },
-  { id: 'twin_3', number: 'TWIN 3', type: 'Twin', price: 150000, status: 'clean' },
-  { id: 'twin_4', number: 'TWIN 4', type: 'Twin', price: 150000, status: 'clean' },
-  { id: 'twin_5', number: 'TWIN 5', type: 'Twin', price: 150000, status: 'clean' },
-  { id: 'twin_6', number: 'TWIN 6', type: 'Twin', price: 150000, status: 'clean' },
-  { id: 'twin_7', number: 'TWIN 7', type: 'Twin', price: 150000, status: 'clean' },
-  { id: 'twin_8', number: 'TWIN 8', type: 'Twin', price: 150000, status: 'clean' },
-  // Main Rooms 1-60
-  { id: 'rm_01', number: 'RM 1', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_02', number: 'RM 2', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_03', number: 'RM 3', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_04', number: 'RM 4', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_05', number: 'RM 5', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_06', number: 'RM 6', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_07', number: 'RM 7', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_08', number: 'RM 8', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_09', number: 'RM 9', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_10', number: 'RM 10', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_11', number: 'RM 11', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_12', number: 'RM 12', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_13', number: 'RM 13', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_14', number: 'RM 14', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_15', number: 'RM 15', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_16', number: 'RM 16', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_17', number: 'RM 17', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_18', number: 'RM 18', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_19', number: 'RM 19', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_20', number: 'RM 20', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_21', number: 'RM 21', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_22', number: 'RM 22', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_23', number: 'RM 23', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_24', number: 'RM 24', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_25', number: 'RM 25', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_26', number: 'RM 26', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_27', number: 'RM 27', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_28', number: 'RM 28', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_29', number: 'RM 29', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_30', number: 'RM 30', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_31', number: 'RM 31', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_32', number: 'RM 32', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_33', number: 'RM 33', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_34', number: 'RM 34', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_35', number: 'RM 35', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_36', number: 'RM 36', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_37', number: 'RM 37', type: 'Deluxe Double', price: 150000, status: 'clean' },
-  { id: 'rm_38', number: 'RM 38', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_39', number: 'RM 39', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_40', number: 'RM 40', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_41', number: 'RM 41', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_42', number: 'RM 42', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_43', number: 'RM 43', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_44', number: 'RM 44', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_45', number: 'RM 45', type: 'Deluxe Double', price: 120000, status: 'clean' },
-  { id: 'rm_46', number: 'RM 46', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_47', number: 'RM 47', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_48', number: 'RM 48', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_49', number: 'RM 49', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_50', number: 'RM 50', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_51', number: 'RM 51', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_52', number: 'RM 52', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_53', number: 'RM 53', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_54', number: 'RM 54', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_55', number: 'RM 55', type: 'Deluxe Double', price: 140000, status: 'clean' },
-  { id: 'rm_56', number: 'RM 56', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_57', number: 'RM 57', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_58', number: 'RM 58', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_59', number: 'RM 59', type: 'Deluxe Single', price: 120000, status: 'clean' },
-  { id: 'rm_60', number: 'RM 60', type: 'Deluxe Single', price: 120000, status: 'clean' },
-];
-
-// --- MENU ITEMS ---
-// --- MENU ITEMS ---
-// INITIAL_MENU is now imported from src/data/initialMenu.js to allow shared usage
-
-const DEPARTMENTS = [
-  { id: 'fo', name: 'Front Office', icon: BedDouble, color: 'bg-blue-600', isServiceCenter: false },
-  { id: 'bar_main', name: 'Main Bar', icon: Coffee, color: 'bg-amber-600', isServiceCenter: true },
-  { id: 'bar_river', name: 'Riverside Bar', icon: Waves, color: 'bg-cyan-600', isServiceCenter: true },
-  { id: 'kitchen', name: 'New Kitchen', icon: ChefHat, color: 'bg-red-600', isServiceCenter: true },
-  { id: 'health', name: 'Health Club', icon: Activity, color: 'bg-emerald-600', isServiceCenter: true },
-  { id: 'pool_bar', name: 'Swimming Pool Bar', icon: Waves, color: 'bg-sky-500', isServiceCenter: true },
-];
-
-// --- Components ---
-const Button = ({ children, onClick, className = "", variant = "primary", disabled = false, icon: Icon }) => {
-  const baseStyle = "px-4 py-2 rounded-lg font-medium transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2";
-  const variants = {
-    primary: "bg-slate-800 text-white hover:bg-slate-700 shadow-lg",
-    secondary: "bg-white text-slate-800 border border-slate-200 hover:bg-slate-50",
-    danger: "bg-red-500 text-white hover:bg-red-600",
-    success: "bg-emerald-600 text-white hover:bg-emerald-700",
-  };
-  return <button onClick={onClick} className={`${baseStyle} ${variants[variant]} ${className}`} disabled={disabled}>{Icon && <Icon size={18} />}{children}</button>;
-};
-
-// --- Persistent Cart Hook ---
-function usePersistentCart(departmentId) {
-  const key = `sourcegarden_pos_cart_${departmentId || 'default'}`;
-  const [cart, setCart] = useState(() => {
-    try { const saved = localStorage.getItem(key); return saved ? JSON.parse(saved) : []; } catch { return []; }
-  });
-
-  // Re-load if department changes
-  useEffect(() => {
-    try { const saved = localStorage.getItem(key); setCart(saved ? JSON.parse(saved) : []); } catch { setCart([]); }
-  }, [key]);
-
-  useEffect(() => { localStorage.setItem(key, JSON.stringify(cart)); }, [cart, key]);
-  const clearCart = () => { localStorage.removeItem(key); setCart([]); };
-  return { cart, setCart, clearCart };
-}
-
-// --- Offline TX Queue with Auto-Retry ---
-function useOfflineTxQueue() {
-  const [queue, setQueue] = useState(() => {
-    try { const saved = localStorage.getItem('sourcegarden_tx_queue'); return saved ? JSON.parse(saved) : []; } catch { return []; }
-  });
-  const [syncing, setSyncing] = useState(false);
-
-  useEffect(() => { localStorage.setItem('sourcegarden_tx_queue', JSON.stringify(queue)); }, [queue]);
-
-  const enqueue = useCallback((tx) => setQueue(prev => [...prev, tx]), []);
-  const dequeue = useCallback((txId) => setQueue(prev => prev.filter(t => t.id !== txId)), []);
-
-  // Auto-sync when online
-  useEffect(() => {
-    const syncPending = async () => {
-      if (syncing || queue.length === 0) return;
-      setSyncing(true);
-
-      for (const tx of queue) {
-        try {
-          // V1 write (unchanged)
-          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sales', tx.id), { ...tx, status: 'confirmed', synced: true, syncedAt: new Date().toISOString() });
-
-          // V2 write (NEW - create folio for synced transaction)
-          if (isV2FolioEnabled()) {
-            await v2SyncOfflineTransaction(db, appId, tx);
-          }
-
-          setQueue(prev => prev.filter(t => t.id !== tx.id));
-          console.log(`Synced offline TX: ${tx.id}`);
-        } catch (e) {
-          console.error(`Failed to sync TX ${tx.id}:`, e);
-          break;
-        }
-      }
-      setSyncing(false);
-    };
-
-    syncPending();
-    window.addEventListener('online', syncPending);
-    return () => window.removeEventListener('online', syncPending);
-  }, [queue, syncing]);
-
-  return { queue, enqueue, dequeue, syncing };
-}
-
-// --- Offline VOID Queue with Auto-Retry (FIX: Audit finding) ---
-function useOfflineVoidQueue() {
-  const [voidQueue, setVoidQueue] = useState(() => {
-    try { const saved = localStorage.getItem('sourcegarden_pending_voids'); return saved ? JSON.parse(saved) : []; } catch { return []; }
-  });
-  const [syncingVoids, setSyncingVoids] = useState(false);
-
-  useEffect(() => { localStorage.setItem('sourcegarden_pending_voids', JSON.stringify(voidQueue)); }, [voidQueue]);
-
-  const enqueueVoid = useCallback((voidRecord) => setVoidQueue(prev => [...prev, voidRecord]), []);
-  const dequeueVoid = useCallback((voidId) => setVoidQueue(prev => prev.filter(v => v.id !== voidId)), []);
-
-  // Auto-sync voids when online
-  useEffect(() => {
-    const syncPendingVoids = async () => {
-      if (syncingVoids || voidQueue.length === 0) return;
-      setSyncingVoids(true);
-
-      for (const voidRecord of voidQueue) {
-        try {
-          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'voids', voidRecord.id), { ...voidRecord, synced: true, syncedAt: new Date().toISOString() });
-          setVoidQueue(prev => prev.filter(v => v.id !== voidRecord.id));
-          console.log(`Synced offline VOID: ${voidRecord.id}`);
-        } catch (e) {
-          console.error(`Failed to sync VOID ${voidRecord.id}:`, e);
-          break;
-        }
-      }
-      setSyncingVoids(false);
-    };
-
-    syncPendingVoids();
-    window.addEventListener('online', syncPendingVoids);
-    return () => window.removeEventListener('online', syncPendingVoids);
-  }, [voidQueue, syncingVoids]);
-
-  return { voidQueue, enqueueVoid, dequeueVoid, syncingVoids };
-}
-
-// --- Work Period Hook ---
-function useWorkPeriod() {
-  const [workPeriod, setWorkPeriod] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'workPeriods', 'current'), (snap) => {
-      if (snap.exists()) {
-        setWorkPeriod({ id: 'current', ...snap.data() });
-      } else {
-        setWorkPeriod(null);
-      }
-      setLoading(false);
-    }, (err) => {
-      console.error("Work period listener error:", err);
-      setLoading(false);
-    });
-    return unsub;
-  }, []);
-
-  const openWorkPeriod = async (staffName) => {
-    const now = new Date().toISOString();
-    const periodId = `WP-${Date.now()}`;
-    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'workPeriods', 'current'), {
-      id: periodId,
-      status: 'open',
-      openedAt: now,
-      openedBy: staffName,
-      closedAt: null,
-      closedBy: null,
-      salesCount: 0,
-      totalRevenue: 0
-    });
-  };
-
-  const closeWorkPeriod = async (staffName, summary) => {
-    if (!workPeriod) return;
-    const now = new Date().toISOString();
-
-    // Archive the work period
-    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'workPeriods', workPeriod.id), {
-      ...workPeriod,
-      status: 'closed',
-      closedAt: now,
-      closedBy: staffName,
-      ...summary
-    });
-
-    // Clear current
-    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'workPeriods', 'current'), {
-      status: 'closed',
-      lastPeriodId: workPeriod.id,
-      closedAt: now
-    });
-  };
-
-  return { workPeriod, loading, openWorkPeriod, closeWorkPeriod, isOpen: workPeriod?.status === 'open' };
-}
-
-// --- Staff Shift Tracking Hook ---
-function useStaffShift(userId, staffName, serviceCenter) {
-  const [currentShift, setCurrentShift] = useState(null);
-
-  // Track current shift
-  useEffect(() => {
-    if (!userId) return;
-    const unsub = onSnapshot(
-      doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', userId),
-      (snap) => {
-        if (snap.exists()) setCurrentShift({ id: userId, ...snap.data() });
-        else setCurrentShift(null);
-      }
-    );
-    return unsub;
-  }, [userId]);
-
-  // Start shift on login
-  const startShift = useCallback(async () => {
-    if (!userId || !staffName) return;
-    const shiftId = `SHIFT-${Date.now()}`;
-    const shiftData = {
-      shiftId,
-      staffId: userId,
-      staffName,
-      serviceCenter: serviceCenter || 'general',
-      loginTime: new Date().toISOString(),
-      logoutTime: null,
-      status: 'active',
-      ordersCount: 0,
-      totalSales: 0,
-      itemsSold: [],
-    };
-    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', userId), shiftData);
-    return shiftData;
-  }, [userId, staffName, serviceCenter]);
-
-  // End shift on logout
-  const endShift = useCallback(async (summary = {}) => {
-    if (!userId || !currentShift) return;
-    const now = new Date().toISOString();
-    const shiftDuration = currentShift.loginTime
-      ? Math.round((new Date(now) - new Date(currentShift.loginTime)) / (1000 * 60))
-      : 0;
-
-    // Archive the shift
-    await setDoc(
-      doc(db, 'artifacts', appId, 'public', 'data', 'shiftHistory', currentShift.shiftId),
-      { ...currentShift, logoutTime: now, status: 'completed', shiftDuration, ...summary }
-    );
-
-    // Clear current shift
-    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', userId));
-  }, [userId, currentShift]);
-
-  // Update shift metrics
-  const updateShiftMetrics = useCallback(async (orderTotal, items) => {
-    if (!userId || !currentShift) return;
-    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', userId), {
-      ordersCount: increment(1),
-      totalSales: increment(orderTotal),
-      itemsSold: arrayUnion(...items.map(i => ({ name: i.name, qty: i.qty, price: i.price })))
-    });
-  }, [userId, currentShift]);
-
-  return { currentShift, startShift, endShift, updateShiftMetrics };
-}
 
 // --- Main Store Stock Hook (available for modular components) ---
 // eslint-disable-next-line no-unused-vars
@@ -666,69 +243,6 @@ function useRequisitions(centerId, staffName, isApprover = false) {
   return { requisitions, myRequisitions, createRequisition, approveRequisition, rejectRequisition, fulfillRequisition };
 }
 
-// --- Performance Tracking Hook ---
-function usePerformanceTracking(staffId, serviceCenter) {
-  const [performanceData, setPerformanceData] = useState(null);
-  const [salesTargets, setSalesTargets] = useState([]);
-
-  useEffect(() => {
-    if (!staffId) return;
-
-    // Get current month's performance
-    const currentMonth = new Date().toISOString().slice(0, 7); // YYYY-MM
-    const unsub = onSnapshot(
-      doc(db, 'artifacts', appId, 'public', 'data', 'staffPerformance', `${staffId}_${currentMonth}`),
-      (snap) => {
-        if (snap.exists()) setPerformanceData(snap.data());
-        else setPerformanceData({ totalSales: 0, ordersCount: 0, itemsSold: 0, shiftsWorked: 0 });
-      }
-    );
-
-    // Get sales targets
-    const unsubTargets = onSnapshot(
-      collection(db, 'artifacts', appId, 'public', 'data', 'salesTargets'),
-      (snap) => setSalesTargets(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
-    );
-
-    return () => { unsub(); unsubTargets(); };
-  }, [staffId]);
-
-  const getStaffTarget = () => {
-    const currentMonth = new Date().toISOString().slice(0, 7);
-    return salesTargets.find(t => t.staffId === staffId && t.month === currentMonth);
-  };
-
-  const updatePerformance = async (orderTotal, itemsCount) => {
-    if (!staffId) return;
-    const currentMonth = new Date().toISOString().slice(0, 7);
-    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'staffPerformance', `${staffId}_${currentMonth}`);
-
-    try {
-      await updateDoc(docRef, {
-        totalSales: increment(orderTotal),
-        ordersCount: increment(1),
-        itemsSold: increment(itemsCount),
-        lastUpdated: new Date().toISOString(),
-      });
-    } catch {
-      // Document doesn't exist, create it
-      await setDoc(docRef, {
-        staffId,
-        serviceCenter,
-        month: currentMonth,
-        totalSales: orderTotal,
-        ordersCount: 1,
-        itemsSold: itemsCount,
-        shiftsWorked: 1,
-        createdAt: new Date().toISOString(),
-        lastUpdated: new Date().toISOString(),
-      });
-    }
-  };
-
-  return { performanceData, salesTargets, getStaffTarget, updatePerformance };
-}
-
 // --- Main App ---
 export default function App() {
   const [user, setUser] = useState(null);
@@ -740,20 +254,14 @@ export default function App() {
   const [menuItems, setMenuItems] = useState([]);
   const [activeDepartment, setActiveDepartment] = useState(null);
   const [authReady, setAuthReady] = useState(false);
-  const { workPeriod, openWorkPeriod, closeWorkPeriod, isOpen: workPeriodOpen } = useWorkPeriod();
+  const workPeriod = null;
+  const workPeriodOpen = true;
 
   // Staff shift tracking (startShift is called automatically on login, updateShiftMetrics called in POS)
   // eslint-disable-next-line no-unused-vars
   const { currentShift, startShift, endShift, updateShiftMetrics } = useStaffShift(
     appUser?.id,
     appUser?.name,
-    appUser?.serviceCenter || appUser?.department
-  );
-
-  // Performance tracking (metrics are updated directly in POSSystem handlePaymentComplete)
-  // eslint-disable-next-line no-unused-vars
-  const { performanceData, updatePerformance } = usePerformanceTracking(
-    appUser?.id,
     appUser?.serviceCenter || appUser?.department
   );
 
@@ -775,31 +283,6 @@ export default function App() {
               name: userData.name || u.displayName || u.email
             };
             setAppUser(fullUserData);
-
-            // Start shift automatically for service staff
-            if (['staff', 'barperson', 'service_staff'].includes(userData.role)) {
-              try {
-                const shiftDoc = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', u.uid));
-                if (!shiftDoc.exists()) {
-                  // Auto-start shift on login
-                  const shiftData = {
-                    shiftId: `SHIFT-${Date.now()}`,
-                    staffId: u.uid,
-                    staffName: fullUserData.name,
-                    serviceCenter: userData.serviceCenter || userData.department || 'general',
-                    loginTime: new Date().toISOString(),
-                    logoutTime: null,
-                    status: 'active',
-                    ordersCount: 0,
-                    totalSales: 0,
-                    itemsSold: [],
-                  };
-                  await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', u.uid), shiftData);
-                }
-              } catch (shiftErr) {
-                console.error("Error starting shift:", shiftErr);
-              }
-            }
 
             // Auto-navigate based on role
             if (userData.role === 'admin' || userData.role === 'supervisor') {
@@ -835,6 +318,20 @@ export default function App() {
     });
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    const shouldTrackShift =
+      user &&
+      appUser &&
+      ['staff', 'barperson', 'service_staff'].includes(appUser.role) &&
+      !currentShift;
+
+    if (!shouldTrackShift) return;
+
+    startShift().catch((shiftErr) => {
+      console.error('Error starting shift:', shiftErr);
+    });
+  }, [user, appUser, currentShift, startShift]);
 
   // Data Loading
   useEffect(() => {
@@ -1100,7 +597,46 @@ const AdminDashboard = ({ onSelectDept, onOpenStock, onOpenVoids, onOpenReport, 
     <div className="max-w-6xl mx-auto">
       {/* Work Period Removed - System Always Open */}
 
-      <h2 className="text-2xl font-bold text-slate-800 mb-6">Service Centers</h2>
+            {/* Premium Property Summary */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-10">
+        <div className="bg-slate-900 p-6 rounded-3xl shadow-xl text-white relative overflow-hidden group border border-slate-800">
+          <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:scale-110 transition-transform"><BedDouble size={80} /></div>
+          <p className="text-xs font-black text-slate-400 uppercase tracking-widest mb-1">Total Rooms</p>
+          <div className="text-4xl font-black tracking-tighter">79</div>
+          <div className="mt-4 flex items-center gap-2 text-[10px] font-bold text-emerald-400 uppercase">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            System Live
+          </div>
+        </div>
+        <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 relative overflow-hidden group">
+          <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:scale-110 transition-transform text-blue-600"><Users size={80} /></div>
+          <p className="text-xs font-black text-slate-400 uppercase tracking-widest mb-1">Occupancy</p>
+          <div className="text-4xl font-black tracking-tighter text-slate-800">
+            {rooms?.filter(r => r.status === 'occupied').length}
+            <span className="text-lg text-slate-300 ml-1">/ 79</span>
+          </div>
+          <div className="mt-4 w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+            <div 
+              className="bg-blue-600 h-full rounded-full transition-all duration-1000" 
+              style={{ width: `${(rooms?.filter(r => r.status === 'occupied').length / 79) * 100}%` }}
+            ></div>
+          </div>
+        </div>
+        <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 relative overflow-hidden group col-span-1 md:col-span-2">
+          <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:scale-110 transition-transform text-emerald-600"><DollarSign size={80} /></div>
+          <p className="text-xs font-black text-slate-400 uppercase tracking-widest mb-1">Daily Revenue (Est)</p>
+          <div className="text-4xl font-black tracking-tighter text-slate-800">
+            {rooms?.filter(r => r.status === 'occupied').reduce((sum, r) => sum + (r.price || 0), 0).toLocaleString()}
+            <span className="text-sm font-bold text-slate-400 ml-2">UGX</span>
+          </div>
+          <p className="text-[10px] font-bold text-slate-400 mt-4 uppercase tracking-tighter flex items-center gap-1">
+            <TrendingDown size={12} className="text-emerald-500 rotate-180" />
+            Projected from Room Rates
+          </p>
+        </div>
+      </div>
+
+<h2 className="text-2xl font-bold text-slate-800 mb-6">Service Centers</h2>
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         {DEPARTMENTS.map(dept => (
           <button key={dept.id} onClick={() => onSelectDept(dept)} className={`${dept.color} h-32 rounded-xl p-4 text-white shadow-lg hover:shadow-xl hover:scale-105 transition-all flex flex-col items-center justify-center gap-2`}>
@@ -1309,13 +845,54 @@ const FrontOffice = ({ rooms, workPeriodOpen }) => {
           <div className="flex items-center gap-2"><div className="w-4 h-4 rounded bg-red-500"></div> Occupied</div>
           <div className="flex items-center gap-2"><div className="w-4 h-4 rounded bg-amber-500"></div> Dirty</div>
         </div>
-        <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3">
-          {rooms.length === 0 ? <div className="col-span-full text-center py-12 text-slate-400"><BedDouble size={48} className="mx-auto mb-4 opacity-50" /><p>Loading rooms...</p></div> : rooms.map(room => (
-            <button key={room.id} onClick={() => { setSelectedRoom(room); if (room.status === 'clean') setShowCheckIn(true); }} className={`${getStatusColor(room.status)} p-3 rounded-xl text-center shadow-md text-white transition-all hover:scale-105`}>
-              <div className="font-bold text-sm">{room.number}</div>
-              <div className="text-xs opacity-80">{room.status === 'occupied' ? room.guest?.name?.split(' ')[0] || 'Guest' : room.status === 'dirty' ? 'Dirty' : 'Available'}</div>
-            </button>
-          ))}
+        {/* Sectioned Room Grid */}
+        <div className="space-y-8">
+          {[
+            { title: 'Cottages', filter: (r) => r.id.startsWith('cot_') },
+            { title: 'Old Wing (Deluxe)', filter: (r) => r.id.startsWith('old_') },
+            { title: 'Twin Rooms', filter: (r) => r.id.startsWith('twin_') },
+            { title: 'Main Wing (Standard & Deluxe)', filter: (r) => r.id.startsWith('rm_') },
+          ].map((section) => {
+            const sectionRooms = rooms.filter(section.filter);
+            if (sectionRooms.length === 0) return null;
+            return (
+              <div key={section.title} className="bg-white/50 p-6 rounded-2xl border border-slate-100 shadow-sm">
+                <h3 className="text-xs font-black text-slate-400 mb-6 uppercase tracking-widest flex items-center gap-2">
+                  <LayoutGrid size={16} className="text-blue-500" />
+                  {section.title}
+                  <span className="ml-auto text-[10px] font-bold bg-slate-100 px-3 py-1 rounded-full text-slate-500">
+                    {sectionRooms.length} ROOMS
+                  </span>
+                </h3>
+                <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3">
+                  {sectionRooms.map((room) => (
+                    <button
+                      key={room.id}
+                      onClick={() => {
+                        setSelectedRoom(room);
+                        if (room.status === 'clean') setShowCheckIn(true);
+                      }}
+                      className={`${getStatusColor(
+                        room.status
+                      )} p-3 rounded-2xl text-center shadow-sm hover:shadow-xl text-white transition-all hover:scale-105 active:scale-95 group relative overflow-hidden h-24 flex flex-col justify-center border-t border-white/20`}
+                    >
+                      <div className="absolute top-2 right-2 opacity-10 group-hover:opacity-100 transition-opacity">
+                        <BedDouble size={14} />
+                      </div>
+                      <div className="font-black text-base">{room.number}</div>
+                      <div className="text-[10px] uppercase font-bold opacity-70 mt-1 truncate px-1">
+                        {room.status === 'occupied'
+                          ? room.guest?.name?.split(' ')[0] || 'GUEST'
+                          : room.status === 'dirty'
+                          ? 'CLEANING'
+                          : 'VACANT'}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
 
         {/* Room Details Modal - WITH ROOM CHARGES */}
@@ -1581,19 +1158,30 @@ const LaundryModal = ({ room, onClose }) => {
 };
 
 // --- POS System (Always Available - Staff Attribution Required) ---
-const POSSystem = ({ menu, department, rooms, staffName, workPeriodOpen, workPeriod, activeFolio, onNavigateToDashboard }) => {
-  // MODE: If activeFolio is present, we are in "Folio Mode" (Direct Server Sync)
+// --- POS System (SAMBApos Style) ---
+const POSSystem = ({
+  menu,
+  department,
+  rooms,
+  staffName,
+  workPeriodOpen,
+  workPeriod,
+  activeFolio,
+  onNavigateToDashboard,
+}) => {
   const isFolioMode = !!activeFolio;
-
-  // Legacy Cart (Local Storage)
   const persistentCart = usePersistentCart(department?.id);
-  // Folio Cart (Firestore)
-  const folioCart = useFolioCart(db, appId, activeFolio?.id || activeFolio?.folioId, auth.currentUser?.uid, staffName, department);
-
-  // Active Interface
-  const cart = isFolioMode ? folioCart.cart : persistentCart.cart;
-  // setCart is only for legacy. Folio updates via addToCart.
   const { setCart } = persistentCart;
+  const folioCart = useFolioCart(
+    db,
+    appId,
+    activeFolio?.id || activeFolio?.folioId,
+    auth.currentUser?.uid,
+    staffName,
+    department
+  );
+
+  const cart = isFolioMode ? folioCart.cart : persistentCart.cart;
   const clearCart = isFolioMode ? folioCart.clearCart : persistentCart.clearCart;
 
   const { queue, enqueue, dequeue } = useOfflineTxQueue();
@@ -1602,287 +1190,284 @@ const POSSystem = ({ menu, department, rooms, staffName, workPeriodOpen, workPer
   const [settleModalOpen, setSettleModalOpen] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState(null);
   const [isAdding, setIsAdding] = useState(false);
+  const [modifierItem, setModifierItem] = useState(null);
 
-  const categories = ['Breakfast', 'Soups', 'Starters', 'Main Course', 'Pizza & Pasta', 'African', 'Snacks', 'Desserts', 'Beers & Sodas', 'Spirits', 'Fresh Juices', 'Health Club', 'Pool'];
-  const filteredItems = menu.filter(m => m.category === selectedCat);
+  const categories = [
+    'Breakfast', 'Soups', 'Starters', 'Main Course', 'Pizza & Pasta', 'African', 
+    'Snacks', 'Desserts', 'Beers & Soda', 'Spirits', 'Wine', 'Fresh Juices', 
+    'Health Club', 'Spa Services'
+  ];
+  const filteredItems = menu.filter((m) => m.category === selectedCat);
 
-  // Add to cart (NO work period blocking)
-  // Add to cart (NO work period blocking)
-  const addToCart = async (item) => {
+  const addToCart = async (item, modifiers = null) => {
     if (isFolioMode) {
       if (isAdding) return;
       setIsAdding(true);
       try {
-        await folioCart.addToCart(item); // Async server write
+        await folioCart.addToCart({ ...item, modifiers });
       } catch (e) {
-        alert("Failed to add item: " + e.message);
+        alert('Failed to add item: ' + e.message);
       } finally {
         setIsAdding(false);
       }
     } else {
-      // Legacy Local Cart
-      const ex = cart.find(i => i.id === item.id);
-      if (ex) setCart(cart.map(i => i.id === item.id ? { ...i, qty: i.qty + 1 } : i));
-      else setCart([...cart, { ...item, qty: 1 }]);
-    }
-  };
-
-  // VOID ITEM - FIX #5 + AUDIT FIX: Append-only void logging with offline sync
-  const voidItem = async (item) => {
-    if (isFolioMode) {
-      alert("Voiding items from Open Tickets is not yet supported. Please ask manager.");
-      return;
-    }
-    if (!window.confirm(`Void ${item.qty}x ${item.name}? This will be logged for audit.`)) return;
-
-    const voidId = `VOID-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-    const voidRecord = {
-      id: voidId,
-      item: item.name,
-      itemId: item.id,
-      qty: item.qty,
-      price: item.price,
-      total: item.price * item.qty,
-      staff: staffName || 'Staff',
-      department: department?.name,
-      workPeriodId: workPeriod?.id || 'NO_PERIOD',
-      date: new Date().toISOString(),
-      reason: 'User voided from cart'
-    };
-
-    // STEP 1: Enqueue void locally FIRST (survives crash/offline)
-    enqueueVoid(voidRecord);
-
-    // STEP 2: Remove from cart immediately (UI feedback)
-    setCart(cart.filter(i => i.id !== item.id));
-
-    // STEP 3: Try Firestore write
-    try {
-      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'voids', voidId), { ...voidRecord, synced: true });
-      // STEP 4: Remove from queue only after successful sync
-      dequeueVoid(voidId);
-    } catch (e) {
-      console.error("Void queued offline, will auto-sync:", e);
-      // Void remains in queue - useOfflineVoidQueue will auto-retry
-    }
-  };
-
-  const subtotal = cart.reduce((sum, item) => sum + (item.price * item.qty), 0);
-  const vatRate = 0.18;
-  const exclusiveAmount = Math.round(subtotal / (1 + vatRate));
-  const vatAmount = subtotal - exclusiveAmount;
-  const total = subtotal;
-
-  const handlePaymentComplete = async ({ method, roomId, printInvoice }) => {
-    if (isFolioMode) {
-      // FOLIO MODE: Pay against existing server record
-      try {
-        await addPaymentToFolio(db, appId, {
-          folioId: activeFolio.id || activeFolio.folioId,
-          amount: total,
-          method,
-          staffId: auth.currentUser?.uid,
-          staffName
-        });
-        // Success
-        return;
-        // Note: SettleModal calls onPrintComplete -> which calls onNavigateToDashboard.
-        // We don't need to do anything else here implicitly?
-        // SettleModal waits for this promise.
-      } catch (e) {
-        console.error("Payment failed", e);
-        alert("Payment Failed");
-        throw e; // Propagate to Modal
+      const ex = cart.find((i) => i.id === item.id && !modifiers);
+      if (ex && !modifiers) {
+        setCart(cart.map((i) => (i.id === item.id ? { ...i, qty: i.qty + 1 } : i)));
+      } else {
+        setCart([...cart, { ...item, qty: 1, modifiers, timestamp: Date.now() }]);
       }
     }
+  };
 
-    // LEGACY MODE (Local Queue + Sync)
-    // NO work period check - POS always available
+  const updateCartQty = (itemId, timestamp, delta) => {
+    if (isFolioMode) {
+      alert('Note: Update quantity by adding/voiding items for folio integration.');
+      return;
+    }
+    const newCart = cart
+      .map((item) => {
+        if (item.id === itemId && item.timestamp === timestamp) {
+          const newQty = item.qty + delta;
+          return newQty > 0 ? { ...item, qty: newQty } : null;
+        }
+        return item;
+      })
+      .filter(Boolean);
+    setCart(newCart);
+  };
 
-    const txId = `TX-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-    const txPayload = {
+  const voidItem = async (item) => {
+    if (isFolioMode) {
+      alert('Voiding from active folios requires manager log override.');
+      return;
+    }
+    if (!window.confirm(`Void ${item.qty}x ${item.name}?`)) return;
+
+    const voidId = `VOID-${Date.now()}`;
+    enqueueVoid({ ...item, id: voidId, staff: staffName, reason: 'POS Manual Void' });
+    setCart(cart.filter((i) => !(i.id === item.id && i.timestamp === item.timestamp)));
+  };
+
+  const handlePrintKOT = async (items) => {
+    const kitchenItems = items.filter(i => i.type === 'food' || ['Main Course', 'African', 'Breakfast', 'Soups', 'Starters'].includes(i.category));
+    const barItems = items.filter(i => i.type === 'drinks' || i.category.includes('Beers') || i.category.includes('Spirits') || i.category.includes('Wine'));
+    
+    const kotId = `KOT-${Date.now()}`;
+    const kotData = { staff: staffName, department: department?.name, time: new Date().toISOString(), status: 'pending' };
+
+    if (kitchenItems.length > 0) {
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'kots', `KITCHEN-${kotId}`), { ...kotData, target: 'Kitchen', items: kitchenItems });
+    }
+    if (barItems.length > 0) {
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'kots', `BAR-${kotId}`), { ...kotData, target: 'Bar', items: barItems });
+    }
+    alert('KOT Sent to Kitchen/Bar');
+  };
+
+  const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const vatAmount = Math.round(subtotal * 0.18);
+  const total = subtotal;
+
+  const handlePaymentComplete = async ({ method, roomId }) => {
+    const txId = `POS-${Date.now()}`;
+    const txData = {
       id: txId,
-      items: [...cart],
-      itemsCount: cart.reduce((sum, i) => sum + i.qty, 0),
+      items: cart,
       subtotal,
       vatAmount,
       total,
-      method,
-      // STAFF ATTRIBUTION - Use selected service staff
-      staff: staffName || 'Staff',
-      staffId: null,
-      service_staff_id: selectedStaff?.id || 'unknown',
-      service_staff_name: selectedStaff?.name || 'Unknown Staff',
-      serviceCenter: selectedStaff?.center || department?.id,
-      roomId,
-      date: new Date().toISOString(),
-      department: department?.name,
-      workPeriodId: workPeriod?.id || 'NO_PERIOD', // For reporting only
-      status: 'pending',
-      // Audit trail
-      auditTrail: [{
-        action: 'created',
-        by: selectedStaff?.name || staffName,
-        at: new Date().toISOString(),
-        details: `Order placed by ${selectedStaff?.name || 'Staff'} with ${cart.length} items`
-      }]
+      paymentMethod: method,
+      roomId: roomId || null,
+      staff: staffName,
+      department: department?.id,
+      timestamp: new Date().toISOString(),
+      workPeriodId: workPeriod?.id || 'OPEN'
     };
 
-    // STEP 1: Persist to local queue BEFORE anything else (survives crash)
-    enqueue(txPayload);
-
-    try {
-      // STEP 2: Write to Firestore (idempotent - same txId = same doc) (V1)
-      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sales', txId), { ...txPayload, status: 'confirmed', synced: true });
-
-      // STEP 2b: Create V2 BAR Folio (NEW)
-      if (isV2FolioEnabled()) {
-        if (method === 'room' && roomId) {
-          // If charged to room, add as line item to room's folio
-          await v2WriteRoomCharge(
-            db,
-            appId,
-            roomId,
-            txPayload,
-            auth.currentUser?.uid || 'unknown',
-            staffName || 'Staff'
-          );
-        } else {
-          // Cash/Card sale - create standalone BAR folio with invoice
-          await v2WriteBarOrder(
-            db,
-            appId,
-            txPayload,
-            auth.currentUser?.uid || 'unknown',
-            staffName || 'Staff',
-            department?.id || 'general',
-            null
-          );
-        }
-      }
-
-      // STEP 3: Only clear cart AFTER Firestore write succeeds
-      clearCart();
-
-      // STEP 4: Secondary writes (stock, room charges, performance updates)
-      try {
-        for (const item of txPayload.items) {
-          if (item.type === 'bar') await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'menuItems', item.id), { stock_sold: increment(item.qty) });
-        }
-        if (method === 'room' && roomId) {
-          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'rooms', roomId), { "guest.charges": arrayUnion({ description: `POS: ${txPayload.items.map(i => i.name).join(', ')}`, amount: total, date: txPayload.date, staff: staffName }) });
-        }
-
-        // STEP 4b: Update staff shift metrics
-        const currentUserId = auth.currentUser?.uid;
-        if (currentUserId) {
-          try {
-            const shiftDoc = await getDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', currentUserId));
-            if (shiftDoc.exists()) {
-              await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'staffShifts', currentUserId), {
-                ordersCount: increment(1),
-                totalSales: increment(total),
-                itemsSold: arrayUnion(...cart.map(i => ({ name: i.name, qty: i.qty, price: i.price, time: new Date().toISOString() })))
-              });
-            }
-          } catch (shiftErr) {
-            console.error("Shift metrics update error:", shiftErr);
-          }
-
-          // STEP 4c: Update monthly performance
-          const currentMonth = new Date().toISOString().slice(0, 7);
-          const perfDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'staffPerformance', `${currentUserId}_${currentMonth}`);
-          try {
-            await updateDoc(perfDocRef, {
-              totalSales: increment(total),
-              ordersCount: increment(1),
-              itemsSold: increment(txPayload.itemsCount),
-              lastUpdated: new Date().toISOString(),
-            });
-          } catch {
-            // Document doesn't exist, create it
-            await setDoc(perfDocRef, {
-              staffId: currentUserId,
-              staffName: staffName,
-              serviceCenter: department?.id,
-              month: currentMonth,
-              totalSales: total,
-              ordersCount: 1,
-              itemsSold: txPayload.itemsCount,
-              shiftsWorked: 1,
-              createdAt: new Date().toISOString(),
-              lastUpdated: new Date().toISOString(),
-            });
-          }
-        }
-      } catch (secondaryErr) {
-        console.error("Secondary write failed:", secondaryErr);
-      }
-
-      // STEP 5: Remove from queue
-      dequeue(txId);
-
-    } catch (e) {
-      console.error("Sale queued offline:", e);
-      alert("Sale saved locally. Will sync when online.");
+    if (method === 'room') {
+       await v2WriteRoomCharge(db, appId, roomId, `${department.name} POS: ${cart[0].name}...`, total, auth.currentUser.uid, staffName);
     }
+
+    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'orders', txId), txData);
+    clearCart();
+    setSettleModalOpen(false);
+    if (onNavigateToDashboard) onNavigateToDashboard();
   };
 
   return (
-    <div className="flex h-full bg-slate-100 overflow-hidden">
-      <div className="w-96 bg-white border-r flex flex-col shadow-lg z-10">
-        <div className="p-4 bg-slate-50 border-b">
-          <div className="flex justify-between items-start">
-            <div>
-              <h2 className="font-bold text-slate-700">{isFolioMode ? (activeFolio?.ownerName || activeFolio?.folioNumber || 'Open Ticket') : 'Current Order'}</h2>
-              {isFolioMode && activeFolio?.status === 'PART_PAID' && <span className="bg-amber-100 text-amber-800 text-xs px-2 py-0.5 rounded-full font-bold">PART PAID</span>}
+    <div className="flex h-full bg-[#f8fafc] overflow-hidden select-none animate-in fade-in duration-500">
+      {/* TICKET PANEL */}
+      <div className="w-[400px] bg-white border-r flex flex-col shadow-xl z-20">
+        <div className="p-4 bg-slate-900 text-white shrink-0">
+          <div className="flex justify-between items-center mb-2">
+            <h2 className="font-black text-lg tracking-tight uppercase px-1">
+              {isFolioMode ? (activeFolio?.ownerName || 'Folio') : 'Current Ticket'}
+            </h2>
+            <div className="text-[10px] bg-blue-600 px-2 py-0.5 rounded font-bold shadow-lg shadow-blue-900/20">
+              {activeFolio?.folioNumber || 'LOCAL'}
             </div>
-            {isFolioMode && <div className="text-xs text-slate-400 font-mono">{activeFolio?.folioNumber}</div>}
           </div>
-          <p className="text-sm text-blue-600 mb-2">{department?.name}</p>
+          <div className="flex items-center gap-2 text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+            <Clock size={12} className="text-blue-400" />
+            <span>{new Date().toLocaleTimeString()}</span>
+            <span className="mx-1">•</span>
+            <UserCheck size={12} className="text-emerald-400" />
+            <span>{staffName}</span>
+          </div>
+        </div>
 
-          {/* Staff Selector Component */}
-          <StaffSelector
-            onStaffSelected={setSelectedStaff}
-            currentDepartment={department}
-          />
-
-          {(queue.length > 0 || voidQueue.length > 0) && (
-            <div className="text-xs text-amber-600 font-bold mt-1">
-              <AlertTriangle size={12} className="inline mr-1" />
-              {queue.length > 0 && `${queue.length} sales`}
-              {queue.length > 0 && voidQueue.length > 0 && ', '}
-              {voidQueue.length > 0 && `${voidQueue.length} voids`}
-              {' pending sync'}
+        <div className="flex-1 overflow-y-auto bg-[#f1f5f9] p-2 space-y-1">
+          {cart.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-40 italic">
+              <ShoppingCart size={64} className="mb-4" />
+              <p className="font-black tracking-widest text-xs">NO ITEMS ON TICKET</p>
             </div>
+          ) : (
+            cart.map((item) => (
+              <div key={`${item.id}-${item.timestamp}`} className="bg-white border-b-2 border-slate-200 p-3 flex flex-col gap-1 rounded-lg">
+                <div className="flex justify-between items-start">
+                  <div className="font-bold text-slate-800 uppercase text-xs leading-tight flex-1">
+                    {item.name}
+                    {item.modifiers && <div className="text-[10px] text-blue-600 font-normal normal-case mt-0.5 italic">* {item.modifiers}</div>}
+                  </div>
+                  <div className="font-black text-slate-900 ml-2">{(item.price * item.qty).toLocaleString()}</div>
+                </div>
+                <div className="flex justify-between items-center mt-2">
+                  <div className="flex items-center bg-slate-100 rounded-lg p-0.5 scale-90 origin-left">
+                    <button onClick={() => updateCartQty(item.id, item.timestamp, -1)} className="w-8 h-8 flex items-center justify-center bg-white border border-slate-300 rounded shadow-sm hover:bg-red-50 hover:text-red-600"><Trash2 size={12} /></button>
+                    <span className="w-10 text-center font-black text-sm">{item.qty}</span>
+                    <button onClick={() => updateCartQty(item.id, item.timestamp, 1)} className="w-8 h-8 flex items-center justify-center bg-white border border-slate-300 rounded shadow-sm hover:bg-emerald-50 hover:text-emerald-600"><Plus size={12} /></button>
+                  </div>
+                  <div className="flex gap-1 scale-90 origin-right">
+                    <button onClick={() => setModifierItem(item)} className="px-3 py-1.5 bg-slate-100 text-slate-600 rounded font-bold text-[9px] uppercase hover:bg-slate-200">Note</button>
+                    <button onClick={() => voidItem(item)} className="px-3 py-1.5 bg-red-50 text-red-600 rounded font-bold text-[9px] uppercase hover:bg-red-100">Void</button>
+                  </div>
+                </div>
+              </div>
+            ))
           )}
         </div>
-        <div className="flex-1 overflow-y-auto p-2 space-y-2">
-          {cart.length === 0 ? <div className="h-full flex flex-col items-center justify-center text-slate-300"><Coffee size={48} className="mb-2" /><p>No items</p></div> : cart.map(item => (
-            <div key={item.id} className="flex justify-between items-center p-3 bg-slate-50 rounded-lg border">
-              <div><div className="font-medium">{item.name}</div><div className="text-xs text-slate-500">{item.price.toLocaleString()} x {item.qty}</div></div>
-              <div className="flex items-center gap-2">
-                <div className="font-bold">{(item.price * item.qty).toLocaleString()}</div>
-                <button onClick={() => voidItem(item)} className="text-red-400 hover:text-red-600 bg-red-50 p-1.5 rounded" title="Void (logged)"><Trash2 size={16} /></button>
-              </div>
+
+        <div className="p-4 bg-white border-t-4 border-slate-900 shadow-[0_-10px_20px_rgba(0,0,0,0.05)] shrink-0">
+          <div className="flex justify-between items-end mb-4">
+            <div className="text-slate-500 font-bold uppercase text-[10px] tracking-widest">Total Amount</div>
+            <div className="text-3xl font-black text-slate-900 tracking-tighter">
+              {total.toLocaleString()}
+              <span className="text-[10px] font-bold text-slate-400 ml-1">UGX</span>
             </div>
-          ))}
-        </div>
-        <div className="p-4 bg-white border-t">
-          <div className="space-y-1 mb-4 text-sm">
-            <div className="flex justify-between"><span className="text-slate-500">Subtotal</span><span className="font-medium">{subtotal.toLocaleString()} UGX</span></div>
-            <div className="flex justify-between"><span className="text-slate-500">VAT (18%)</span><span className="font-medium">{vatAmount.toLocaleString()} UGX</span></div>
-            <div className="flex justify-between items-end pt-2 border-t"><span className="text-slate-700 font-bold">Total</span><span className="text-2xl font-bold">{total.toLocaleString()} <span className="text-sm font-normal text-slate-400">UGX</span></span></div>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <Button variant="danger" onClick={() => { if (window.confirm("Cancel order?")) clearCart(); }} disabled={cart.length === 0}>Cancel</Button>
-            <Button variant="success" onClick={() => setSettleModalOpen(true)} disabled={cart.length === 0}>Settle</Button>
+            <button
+               onClick={() => { if (window.confirm('Cancel order?')) clearCart(); }}
+               disabled={cart.length === 0}
+               className="py-3 bg-slate-100 text-slate-500 rounded-xl font-black uppercase text-[10px] hover:bg-slate-200 disabled:opacity-50 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+               onClick={() => { handlePrintKOT(cart); setSettleModalOpen(true); }}
+               disabled={cart.length === 0}
+               className="py-3 bg-blue-600 text-white rounded-xl font-black uppercase text-[10px] shadow-lg shadow-blue-100 hover:bg-blue-700 active:scale-95 disabled:opacity-50 transition-all text-center tracking-widest"
+            >
+              Settle
+            </button>
           </div>
         </div>
       </div>
-      <div className="w-48 bg-slate-800 flex flex-col overflow-y-auto shrink-0">{categories.map(cat => <button key={cat} onClick={() => setSelectedCat(cat)} className={`p-4 text-left border-b border-slate-700 ${selectedCat === cat ? 'bg-blue-600 text-white font-bold' : 'text-slate-300 hover:bg-slate-700'}`}>{cat}</button>)}</div>
-      <div className="flex-1 p-4 overflow-y-auto"><div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">{filteredItems.map(item => <button key={item.id} onClick={() => addToCart(item)} disabled={isAdding} className="bg-white p-4 rounded-xl shadow-sm hover:shadow-lg active:scale-95 border flex flex-col justify-between h-32 text-left group disabled:opacity-50 disabled:scale-100 disabled:cursor-wait"><span className="font-bold text-slate-700 group-hover:text-blue-600">{item.name}</span><span className="font-mono text-slate-500 text-sm bg-slate-50 px-2 py-1 rounded w-fit">{isAdding ? 'Adding...' : item.price.toLocaleString()}</span></button>)}</div></div>
-      {settleModalOpen && <SettleModal cart={cart} subtotal={subtotal} vatAmount={vatAmount} total={total} onClose={() => setSettleModalOpen(false)} onPaid={handlePaymentComplete} rooms={rooms} department={department} staffName={staffName} onPrintComplete={() => { clearCart(); setSettleModalOpen(false); if (onNavigateToDashboard) onNavigateToDashboard(); }} />}
+
+      {/* MENU PANEL */}
+      <div className="flex-1 flex flex-col overflow-hidden">
+        <div className="h-16 bg-white border-b flex items-center px-4 overflow-x-auto gap-2 no-scrollbar shrink-0">
+          {categories.map((cat) => (
+            <button
+              key={cat}
+              onClick={() => setSelectedCat(cat)}
+              className={`px-4 h-10 flex items-center justify-center rounded-lg font-black uppercase text-[9px] tracking-widest transition-all whitespace-nowrap border-2 ${
+                selectedCat === cat
+                  ? 'bg-slate-900 border-slate-900 text-white shadow-xl shadow-slate-200'
+                  : 'bg-white border-slate-100 text-slate-400 hover:border-slate-200 hover:text-slate-900'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 p-4 overflow-y-auto bg-[#f8fafc]">
+          <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3">
+            {filteredItems.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => addToCart(item)}
+                disabled={isAdding}
+                className="relative bg-white p-4 rounded-2xl border border-slate-100 shadow-sm hover:shadow-xl hover:border-blue-200 hover:-translate-y-1 active:scale-95 transition-all flex flex-col justify-between h-36 text-left group disabled:opacity-50"
+              >
+                <div>
+                  <div className="text-[9px] font-black uppercase text-slate-300 mb-1 tracking-widest group-hover:text-blue-500 transition-colors">{item.type || 'F&B'}</div>
+                  <div className="font-black text-slate-700 leading-tight group-hover:text-slate-900 text-sm uppercase">{item.name}</div>
+                </div>
+                <div className="flex justify-between items-end">
+                  <div className="bg-slate-50 px-2 py-1 rounded-lg text-xs font-black text-slate-600 group-hover:bg-blue-50 group-hover:text-blue-700 transition-colors">
+                    {item.price.toLocaleString()}
+                  </div>
+                  <div className="w-8 h-8 bg-blue-600 rounded-full flex items-center justify-center text-white opacity-0 group-hover:opacity-100 scale-50 group-hover:scale-100 transition-all shadow-lg shadow-blue-200">
+                    <Plus size={18} strokeWidth={4} />
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {modifierItem && (
+        <div className="fixed inset-0 bg-slate-900/60 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden p-6 animate-in zoom-in-95 duration-200">
+            <h3 className="text-xl font-black text-slate-900 mb-1 uppercase tracking-tight">Note / Modifier</h3>
+            <p className="text-xs text-slate-500 mb-6">Instructions for: <span className="text-blue-600 font-bold">{modifierItem.name}</span></p>
+            <div className="space-y-4">
+              <textarea
+                className="w-full p-4 border-2 border-slate-100 rounded-2xl bg-slate-50 focus:border-blue-500 outline-none transition-all font-bold text-sm resize-none"
+                rows="4"
+                placeholder="e.g., Well done, extra spice..."
+                id="modifier-input"
+              />
+              <div className="grid grid-cols-2 gap-3">
+                <button onClick={() => setModifierItem(null)} className="py-4 bg-slate-100 text-slate-500 rounded-2xl font-black uppercase text-xs hover:bg-slate-200">Close</button>
+                <button
+                  onClick={() => {
+                    const note = document.getElementById('modifier-input').value;
+                    if (note) {
+                      addToCart(modifierItem, note);
+                      setCart(cart.filter(i => !(i.id === modifierItem.id && i.timestamp === modifierItem.timestamp)));
+                    }
+                    setModifierItem(null);
+                  }}
+                  className="py-4 bg-blue-600 text-white rounded-2xl font-black uppercase text-xs shadow-lg shadow-blue-100 hover:bg-blue-700"
+                >
+                  Apply Note
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settleModalOpen && (
+        <SettleModal
+          cart={cart}
+          subtotal={subtotal}
+          vatAmount={vatAmount}
+          total={total}
+          onClose={() => setSettleModalOpen(false)}
+          onPaid={handlePaymentComplete}
+          rooms={rooms}
+          department={department}
+          staffName={staffName}
+          onPrintComplete={() => { clearCart(); setSettleModalOpen(false); if (onNavigateToDashboard) onNavigateToDashboard(); }}
+        />
+      )}
     </div>
   );
 };

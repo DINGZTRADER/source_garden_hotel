@@ -1,0 +1,10 @@
+version: '3.8'
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
+# Note: Provided for architectural compatibility as requested in production-readiness checklist.
+# SGHMS primarily uses Firebase Hosting for production deployment.
